@@ -1,0 +1,114 @@
+@{
+    ViewData["Title"] = "Ask your data";
+    ViewData["ChatShell"] = true;
+}
+
+<div id="chat-app" class="chat-app" v-cloak>
+    <aside class="chat-sidebar" :class="{ 'sidebar-open': mobileSidebarOpen }" aria-label="Chat history">
+        <div class="sidebar-top">
+            <a class="sidebar-brand" href="/" aria-label="Query Studio home"><span class="brand-mark">Q</span><span>Query Studio</span></a>
+            <button class="new-chat-button" type="button" @@click="newChat" :disabled="busy"><span aria-hidden="true">＋</span> New chat</button>
+        </div>
+        <div class="history-heading">RECENT CHATS</div>
+        <div class="history-list" v-if="chats.length">
+            <button v-for="chat in chats" :key="chat.conversationId" type="button"
+                    class="history-item" :class="{active: chat.conversationId === activeChatId}"
+                    @@click="openChat(chat.conversationId)">
+                <span class="history-title">{{ chat.title }}</span>
+                <span class="history-preview">{{ chat.preview || 'No messages yet' }}</span>
+            </button>
+        </div>
+        <div v-else-if="!loadingChats" class="empty-history">Your conversations will appear here.</div>
+        <div v-if="pageError" class="sidebar-error" role="alert">{{ pageError }}</div>
+        <div class="sidebar-foot">Questions and answers are saved in this browser's chat history.</div>
+    </aside>
+
+    <div v-if="mobileSidebarOpen || mobileQuestionOpen" class="sidebar-scrim" @@click="closeSidePanels"></div>
+
+    <section class="chat-main">
+        <header class="chat-header">
+            <button type="button" class="mobile-menu" @@click="mobileSidebarOpen = !mobileSidebarOpen" aria-label="Toggle chat history">☰</button>
+            <div class="header-chat-title">{{ activeChat ? activeChat.title : 'New conversation' }}</div>
+            <button type="button" class="questions-menu" @@click="mobileQuestionOpen = !mobileQuestionOpen" aria-label="Show top questions">Top questions</button>
+            <span class="connection-badge" :class="status.aiConfigured ? 'ready' : 'needs-key'">
+                <span class="status-dot"></span>{{ status.aiConfigured ? 'AI ready' : 'Setup needed' }}
+            </span>
+        </header>
+
+        <div v-if="status.message" class="setup-banner" role="status">{{ status.message }}</div>
+
+        <div ref="messageList" class="message-list" :class="{'has-messages': messages.length}" aria-live="polite">
+            <div v-if="!messages.length && !busy" class="welcome-panel">
+                <div class="welcome-icon">↗</div>
+                <p class="eyebrow">YOUR DATABASE, IN PLAIN LANGUAGE</p>
+                <h1>What would you like to know?</h1>
+                <p class="welcome-copy">Ask a question about customers, orders, products, or sales. Continue with follow-up questions in the same chat.</p>
+                <div class="prompt-grid">
+                    <button v-for="suggestion in suggestions" :key="suggestion" type="button" class="prompt-card"
+                            @@click="question = suggestion; sendMessage()">{{ suggestion }}<span aria-hidden="true">↗</span></button>
+                </div>
+            </div>
+
+            <article v-for="message in messages" :key="message.messageId || message.localId"
+                     class="message-row" :class="'message-' + message.role">
+                <div class="message-avatar" :class="message.role">{{ message.role === 'user' ? 'Y' : 'Q' }}</div>
+                <div class="message-body">
+                    <div class="message-label">{{ message.role === 'user' ? 'You' : 'Query Studio' }}</div>
+                    <div class="message-content">{{ message.content }}</div>
+                    <div v-if="message.streamingSql" class="streaming-query">
+                        <div class="streaming-label">SQL draft</div>
+                        <pre><code>{{ message.streamingSql }}</code></pre>
+                    </div>
+                    <details v-if="message.generatedSql" class="sql-details">
+                        <summary>View generated SQL</summary>
+                        <pre><code>{{ message.generatedSql }}</code></pre>
+                    </details>
+                    <div v-if="message.columns && message.columns.length" class="results-card">
+                        <div class="results-heading"><span>Results</span><span>{{ message.rows.length }} rows{{ message.hasMoreRows ? ' · first 200 shown' : '' }}</span></div>
+                        <div class="results-scroll">
+                            <table class="chat-results-table">
+                                <thead><tr><th v-for="column in message.columns" :key="column">{{ column }}</th></tr></thead>
+                                <tbody><tr v-for="(row, rowIndex) in message.rows" :key="rowIndex"><td v-for="(cell, cellIndex) in row" :key="cellIndex">{{ cell }}</td></tr></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div v-if="message.pending" class="typing-indicator"><i></i><i></i><i></i></div>
+                </div>
+            </article>
+        </div>
+
+        <form class="composer-wrap" @@submit.prevent="sendMessage">
+            <div class="composer" :class="{focused: inputFocused}">
+                <textarea v-model="question" rows="1" maxlength="1000" placeholder="Ask a question or follow up..."
+                          aria-label="Ask a question" :disabled="busy" @@focus="inputFocused = true" @@blur="inputFocused = false"
+                          @@keydown.enter.exact.prevent="sendMessage"></textarea>
+                <button type="submit" class="send-button" :disabled="busy || !question.trim()" aria-label="Send message">
+                    <span v-if="!busy" aria-hidden="true">↑</span><span v-else class="send-spinner"></span>
+                </button>
+            </div>
+            <div class="composer-caption">Generated SQL is read-only. Review the query and results before relying on them.</div>
+        </form>
+    </section>
+
+    <aside class="question-sidebar" :class="{'question-open': mobileQuestionOpen}" aria-label="Top 10 suggested questions">
+        <div class="question-panel-heading">
+            <p class="eyebrow">QUICK START</p>
+            <h2>Top 10 questions</h2>
+            <p>Choose a question to run it in this chat.</p>
+        </div>
+        <ol class="top-question-list">
+            <li v-for="(item, index) in topQuestions" :key="item">
+                <button type="button" class="top-question" :disabled="busy" @@click="askSuggested(item)">
+                    <span class="question-number">{{ String(index + 1).padStart(2, '0') }}</span>
+                    <span class="question-text">{{ item }}</span>
+                    <span class="question-arrow" aria-hidden="true">↗</span>
+                </button>
+            </li>
+        </ol>
+    </aside>
+</div>
+
+@section Scripts {
+    <script src="https://unpkg.com/vue@3.5.46/dist/vue.global.prod.js"></script>
+    <script src="~/js/chat.js" asp-append-version="true"></script>
+}
